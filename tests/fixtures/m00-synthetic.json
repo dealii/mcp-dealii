@@ -1,0 +1,14 @@
+{
+  "fixture": "m00-synthetic-v1",
+  "redistributable": true,
+  "records": [
+    {"type": "symbol", "collection": "deal.II", "name": "KellyErrorEstimator::estimate", "signature": "estimate(u)"},
+    {"type": "symbol", "collection": "py-dealii", "name": "KellyErrorEstimator.estimate", "signature": "estimate(u, *, mapping=None)"},
+    {"type": "overload", "collection": "py-dealii", "name": "KellyErrorEstimator.estimate", "signature": "estimate(u, *, mapping=None)"},
+    {"type": "overload", "collection": "py-dealii", "name": "KellyErrorEstimator.estimate", "signature": "estimate(u, *, quadrature=None)"},
+    {"type": "relation", "relation": "requires", "from": "step-6", "to": "step-5"},
+    {"type": "capability", "operation": "estimate", "dim": 2, "spacedim": 3, "cell": "triangle", "status": "missing"},
+    {"type": "port", "collection": "external-project", "name": "step-6", "availability": "unavailable"},
+    {"type": "project", "collection": "registered-projects", "name": "synthetic-external-project", "source": "fixture-only"}
+  ]
+}

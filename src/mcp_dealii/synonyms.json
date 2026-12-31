@@ -1,0 +1,6 @@
+{
+  "adaptive refinement": ["step-6", "KellyErrorEstimator.estimate", "GridRefinement"],
+  "error estimator": ["KellyErrorEstimator.estimate", "KellyErrorEstimator"],
+  "kelly": ["KellyErrorEstimator.estimate", "KellyErrorEstimator"],
+  "hanging nodes": ["HangingNodeConstraints", "AffineConstraints"]
+}

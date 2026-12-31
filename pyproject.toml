@@ -1,0 +1,28 @@
+[build-system]
+requires = ["hatchling==1.27.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "mcp-dealii"
+version = "0.1.0"
+description = "Evidence-backed local MCP service for deal.II and related projects"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = ["mcp==2.4.1"]
+
+[project.optional-dependencies]
+build-index = ["defusedxml==0.7.1"]
+test = ["pytest==9.0.2"]
+
+[project.scripts]
+mcp-dealii = "mcp_dealii.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/mcp_dealii"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+
+[tool.ruff]
+line-length = 100
