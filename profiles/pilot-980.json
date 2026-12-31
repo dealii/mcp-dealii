@@ -1,0 +1,62 @@
+{
+  "profile_id": "pilot-980",
+  "release_tag": "index-pilot-980-v1",
+  "snapshot_id": "pilot-980",
+  "package_version": "0.1.0",
+  "reader_version": "0.1.0",
+  "database_schema_version": 1,
+  "source_lock_version": 1,
+  "producers": {
+    "deal.II": {
+      "repository": "https://github.com/dealii/dealii.git",
+      "tag": "v9.8.0",
+      "commit": "02c5025ef5e042381dbd5772a73691520a4b1aea"
+    },
+    "py-dealii": {
+      "repository": "https://github.com/dealii/py-dealii.git",
+      "commit": "df6d25a7cff5ebf73a327d87c490e9e36fcf663f"
+    },
+    "code-gallery": {
+      "repository": "https://github.com/dealii/code-gallery.git",
+      "commit": "23740c7288d076a46f6e9566cc914dd6a36f37cb",
+      "mode": "pinned-metadata-only"
+    },
+    "fenics-ufl": {
+      "distribution": "fenics-ufl",
+      "version": "2026.3.0"
+    }
+  },
+  "dependency_image": {
+    "reference": "ghcr.io/dealii/py-dealii-dependencies:9.8.0-gmsh-4.12.1-issue195@sha256:028f976cf73b9c86347b0ddafa86fab8c63360b8cd41a7462076f51c785dd598",
+    "platform": "linux/amd64",
+    "dockerfile": "docker/Dockerfile",
+    "target": "installed"
+  },
+  "input_files": [
+    "compiler.json",
+    "dimension_capabilities.json",
+    "runtime.json",
+    "tutorials.json",
+    "upstream.json",
+    "step-6.cc",
+    "step6.py"
+  ],
+  "expected_counts": {
+    "tutorial": 91,
+    "gallery": 32,
+    "published_python_paths": 7
+  },
+  "coverage": [
+    "py-dealii runtime and dealii-ufl compiler signatures",
+    "pinned dimension capability matrix",
+    "numbered tutorial and Code Gallery metadata with prerequisite links",
+    "step-6 C++ and Python textual occurrences"
+  ],
+  "not_included": [
+    "complete Doxygen declarations or overload sets",
+    "Clang-resolved C++ references",
+    "standalone fenics-ufl API inventory",
+    "Code Gallery source or binary content",
+    "step-8 source occurrence (test extension only)"
+  ]
+}
