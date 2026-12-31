@@ -10,4 +10,5 @@ dist/
 !/.github/
 !/.github/workflows/
 !/.github/workflows/build-index.yml
+!/src/mcp_dealii/build.py
 /mcp-dealii-plan/
