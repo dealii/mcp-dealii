@@ -49,7 +49,7 @@ jobs:
         run: |
           set -euo pipefail
           uv pip install --python .venv/bin/python --no-deps --force-reinstall dist/*.whl
-          (cd "$RUNNER_TEMP" && .venv/bin/python -c 'from pathlib import Path; import mcp_dealii, sys; assert Path(mcp_dealii.__file__).is_relative_to(Path(sys.prefix))')
+          (cd "$RUNNER_TEMP" && "$GITHUB_WORKSPACE/.venv/bin/python" -c 'from pathlib import Path; import mcp_dealii, sys; assert Path(mcp_dealii.__file__).is_relative_to(Path(sys.prefix))')
           (cd "$RUNNER_TEMP" && "$GITHUB_WORKSPACE/.venv/bin/mcp-dealii" doctor)
       - name: Build and query an offline synthetic index
         shell: bash
