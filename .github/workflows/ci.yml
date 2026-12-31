@@ -1,0 +1,72 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "docs/**"
+      - "mcp-dealii-plan/**"
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Python ${{ matrix.python-version }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.14"]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Install uv
+        uses: astral-sh/setup-uv@557e51de59eb14aaaba2ed9621916900a91d50c6 # v6.6.1
+        with:
+          version: "0.9.5"
+          enable-cache: false
+      - name: Install locked dependencies
+        run: uv sync --locked --extra test --python "${{ matrix.python-version }}"
+      - name: Unit tests
+        run: uv run --locked --extra test python -m pytest -q -rs tests/unit
+      - name: Workflow policy tests
+        run: uv run --locked --extra test python -m pytest -q tests/workflows
+      - name: Identify live tests
+        run: echo "Pinned producer/input integration tests run in build-index.yml, not on untrusted PRs."
+      - name: Build source and wheel distributions
+        run: uv build
+      - name: Check wheel archive
+        run: python -m zipfile -t dist/*.whl
+      - name: Verify installed wheel and doctor
+        shell: bash
+        run: |
+          set -euo pipefail
+          uv pip install --python .venv/bin/python --no-deps --force-reinstall dist/*.whl
+          (cd "$RUNNER_TEMP" && .venv/bin/python -c 'from pathlib import Path; import mcp_dealii, sys; assert Path(mcp_dealii.__file__).is_relative_to(Path(sys.prefix))')
+          (cd "$RUNNER_TEMP" && "$GITHUB_WORKSPACE/.venv/bin/mcp-dealii" doctor)
+      - name: Build and query an offline synthetic index
+        shell: bash
+        run: |
+          set -euo pipefail
+          uv run --locked --extra test python - <<'PY'
+          from mcp_dealii.contracts import Entity, Snapshot, make_record_id
+          from mcp_dealii.store import rebuild_store
+
+          snapshot_id = "ci-synthetic"
+          entity_id = make_record_id(snapshot_id, "entity", "fixture:ci:KellyEstimator")
+          rebuild_store("build/ci-synthetic", [
+              Snapshot(snapshot_id, 1, {"fixture": "synthetic-v1"}, completeness={"profile": "synthetic"}),
+              Entity(snapshot_id, "fixture", "function", "KellyEstimator",
+                     "fixture:ci:KellyEstimator", "KellyEstimator fixture search target",
+                     entity_id, "KellyEstimator(u)"),
+          ])
+          PY
+          uv run --locked --extra test mcp-dealii inspect --index build/ci-synthetic
+          uv run --locked --extra test mcp-dealii search --index build/ci-synthetic --query KellyEstimator --json

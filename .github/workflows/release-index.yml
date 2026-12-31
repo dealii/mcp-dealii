@@ -1,0 +1,83 @@
+name: Release local pilot index
+
+on:
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: Approved source profile
+        type: choice
+        options: [pilot-980]
+        default: pilot-980
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-index-pilot-980-v1
+  cancel-in-progress: false
+
+jobs:
+  tested-candidate:
+    if: github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/build-index.yml
+    with:
+      profile: ${{ inputs.profile }}
+      dependency_image: published
+
+  publish:
+    needs: tested-candidate
+    if: github.ref == 'refs/heads/main' && github.sha == needs.tested-candidate.outputs.build_commit
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: index-pilot-980-v1
+      EXPECTED_CANDIDATE_SHA256: ${{ needs.tested-candidate.outputs.candidate_sha256 }}
+      TESTED_COMMIT: ${{ needs.tested-candidate.outputs.build_commit }}
+    steps:
+      - name: Checkout the exact tested commit without persisted credentials
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Download candidate from this workflow run
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: pilot-index-candidate
+          path: ${{ runner.temp }}/candidate-artifact
+      - name: Verify same-run candidate, target and publication preconditions
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$TESTED_COMMIT"
+          test "$TESTED_COMMIT" = "$GITHUB_SHA"
+          archive="$RUNNER_TEMP/candidate-artifact/pilot-index-candidate.tar.gz"
+          actual="$(sha256sum "$archive" | cut -d' ' -f1)"
+          test "$actual" = "$EXPECTED_CANDIDATE_SHA256"
+          check_absent() {
+            label="$1"
+            endpoint="$2"
+            response="$(gh api --include "$endpoint" 2>&1 || true)"
+            status="$(printf '%s\n' "$response" | sed -n '1s#^HTTP/[0-9.]* \([0-9][0-9][0-9]\).*#\1#p')"
+            case "$status" in
+              404) ;;
+              200) echo "::error::refusing to overwrite existing $label $TAG"; exit 1 ;;
+              *) echo "::error::cannot safely check $label $TAG (GitHub API status: ${status:-unavailable})"; exit 1 ;;
+            esac
+          }
+          check_absent tag "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG"
+          check_absent release "repos/$GITHUB_REPOSITORY/releases/tags/$TAG"
+      - name: Stop until redistribution notices and license identifiers are reviewed
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! -f THIRD-PARTY-NOTICES.md ]]; then
+            echo "::error::release blocked: reviewed THIRD-PARTY-NOTICES.md is missing; the producer profile does not declare deal.II/py-dealii license identifiers, so this workflow will not infer redistribution permissions"
+            exit 1
+          fi
+          echo "::error::release blocked: exact source license identifiers and redistribution review are not yet represented in the approved pilot profile"
+          exit 1

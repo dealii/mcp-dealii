@@ -1,0 +1,240 @@
+name: Build pilot index
+
+on:
+  workflow_call:
+    inputs:
+      profile:
+        type: string
+        required: false
+        default: pilot-980
+      dependency_image:
+        type: string
+        required: false
+        default: published
+    outputs:
+      candidate_sha256:
+        description: SHA-256 of the tested internal candidate bundle
+        value: ${{ jobs.produce.outputs.candidate_sha256 }}
+      build_commit:
+        description: Exact tested source commit
+        value: ${{ jobs.produce.outputs.build_commit }}
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: Approved source profile
+        type: choice
+        options: [pilot-980]
+        default: pilot-980
+        required: true
+      dependency_image:
+        description: Pinned GHCR image or explicitly recorded local rebuild
+        type: choice
+        options: [published, local-rebuild]
+        default: published
+        required: true
+      dry_run:
+        description: Build and verify an internal candidate without publishing
+        type: boolean
+        default: true
+        required: false
+  push:
+    branches: [main]
+    paths:
+      - "src/**"
+      - "tests/**"
+      - "scripts/**"
+      - "profiles/**"
+      - "pyproject.toml"
+      - "uv.lock"
+      - ".github/workflows/**"
+  schedule:
+    - cron: "17 6 * * 1"
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+
+  produce:
+    needs: ci
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    permissions:
+      contents: read
+      packages: read
+    outputs:
+      candidate_sha256: ${{ steps.bundle.outputs.sha256 }}
+      build_commit: ${{ steps.bundle.outputs.commit }}
+    env:
+      PROFILE: ${{ inputs.profile || github.event.inputs.profile || 'pilot-980' }}
+      DEPENDENCY_IMAGE: ${{ inputs.dependency_image || github.event.inputs.dependency_image || 'published' }}
+    steps:
+      - name: Validate fixed producer inputs and Linux architecture
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$PROFILE" = pilot-980
+          case "$DEPENDENCY_IMAGE" in published|local-rebuild) ;; *) echo "unsupported dependency image choice" >&2; exit 2 ;; esac
+          test "$(uname -m)" = x86_64
+      - name: Checkout tested commit
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Install uv
+        uses: astral-sh/setup-uv@557e51de59eb14aaaba2ed9621916900a91d50c6 # v6.6.1
+        with:
+          version: "0.9.5"
+          enable-cache: false
+      - name: Install locked producer and test dependencies
+        run: uv sync --locked --extra test
+      - name: Checkout pinned deal.II source for step-8 regression
+        shell: bash
+        run: |
+          set -euo pipefail
+          repo="$RUNNER_TEMP/dealii"
+          git init "$repo"
+          git -C "$repo" remote add origin https://github.com/dealii/dealii.git
+          git -C "$repo" fetch --depth=1 origin 02c5025ef5e042381dbd5772a73691520a4b1aea
+          git -C "$repo" checkout --detach 02c5025ef5e042381dbd5772a73691520a4b1aea
+          test "$(git -C "$repo" rev-parse HEAD)" = 02c5025ef5e042381dbd5772a73691520a4b1aea
+      - name: Authenticate to GHCR with the job-scoped read token
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+      - name: Produce pinned inputs
+        shell: bash
+        env:
+          BUILD_COMMIT: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          uv run --locked python scripts/produce_pilot_inputs.py prepare \
+            --profile "profiles/$PROFILE.json" \
+            --output "$RUNNER_TEMP/pilot-980" \
+            --receipt "$RUNNER_TEMP/pilot-980-producer-receipt.json" \
+            --dependency-image "$DEPENDENCY_IMAGE" \
+            --build-commit "$BUILD_COMMIT"
+          uv run --locked python scripts/produce_pilot_inputs.py verify-inputs \
+            --profile "profiles/$PROFILE.json" --input "$RUNNER_TEMP/pilot-980"
+      - name: Verify source inputs and run the complete live suite
+        env:
+          MCP_DEALII_INPUTS: ${{ runner.temp }}/pilot-980
+          MCP_DEALII_DEALII_REPO: ${{ runner.temp }}/dealii
+        run: |
+          cd "$MCP_DEALII_INPUTS"
+          sha256sum -c SHA256SUMS
+          cd "$GITHUB_WORKSPACE"
+          uv run --locked --extra test python -m pytest -q -rs
+      - name: Build, inspect and search the pinned pilot
+        env:
+          MCP_DEALII_INPUTS: ${{ runner.temp }}/pilot-980
+          MCP_DEALII_DEALII_REPO: ${{ runner.temp }}/dealii
+        shell: bash
+        run: |
+          set -euo pipefail
+          uv run --locked mcp-dealii build --profile pilot --input "$MCP_DEALII_INPUTS" --snapshot pilot-980 --output build/pilot
+          uv run --locked mcp-dealii inspect --index build/pilot > "$RUNNER_TEMP/inspect.json"
+          uv run --locked mcp-dealii search --index build/pilot --query 'KellyErrorEstimator.estimate' --json > "$RUNNER_TEMP/kelly.json"
+          python - "$RUNNER_TEMP/inspect.json" "$RUNNER_TEMP/kelly.json" <<'PY'
+          import json, sys
+          inspection, search = (json.load(open(path, encoding="utf-8")) for path in sys.argv[1:])
+          assert inspection["snapshot"] == "pilot-980"
+          assert inspection["counts"]["entity"] == 546
+          assert inspection["counts"]["evidence"] == 2189
+          assert inspection["counts"]["relation"] == 181
+          assert inspection["searchable_entities"] == 546
+          assert search["results"][0]["entity"]["signature"] == "dealii.KellyErrorEstimator.estimate(u, *, mapping=None, quadrature=None)"
+          PY
+      - name: Build an internal candidate bundle and report
+        id: bundle
+        shell: bash
+        env:
+          BUILD_COMMIT: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          stage="$RUNNER_TEMP/pilot-candidate"
+          mkdir -p "$stage"
+          cp build/pilot "$stage/pilot-980.sqlite"
+          cp "$RUNNER_TEMP/pilot-980-producer-receipt.json" "$stage/producer-receipt.json"
+          cp "$RUNNER_TEMP/pilot-980/SHA256SUMS" "$stage/inputs-SHA256SUMS"
+          uv build
+          cp dist/*.whl "$stage/"
+          cp "$RUNNER_TEMP/inspect.json" "$stage/inspect.json"
+          cp "$RUNNER_TEMP/kelly.json" "$stage/kelly-search.json"
+          tar -czf "$RUNNER_TEMP/pilot-index-candidate.tar.gz" -C "$RUNNER_TEMP" pilot-candidate
+          digest="$(sha256sum "$RUNNER_TEMP/pilot-index-candidate.tar.gz" | cut -d' ' -f1)"
+          printf 'sha256=%s\n' "$digest" >> "$GITHUB_OUTPUT"
+          printf 'commit=%s\n' "$BUILD_COMMIT" >> "$GITHUB_OUTPUT"
+          {
+            echo "commit=$BUILD_COMMIT"
+            echo "profile=pilot-980"
+            echo "dependency_image=$DEPENDENCY_IMAGE"
+            echo "candidate_sha256=$digest"
+            echo "kind=internal raw-index candidate; not a public release package"
+          } > "$RUNNER_TEMP/candidate-report.txt"
+      - name: Upload same-run internal candidate and report
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: pilot-index-candidate
+          path: |
+            ${{ runner.temp }}/pilot-index-candidate.tar.gz
+            ${{ runner.temp }}/candidate-report.txt
+          if-no-files-found: error
+          retention-days: 14
+
+  clean-consumer:
+    needs: produce
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout tested reader source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Install uv
+        uses: astral-sh/setup-uv@557e51de59eb14aaaba2ed9621916900a91d50c6 # v6.6.1
+        with:
+          version: "0.9.5"
+          enable-cache: false
+      - name: Download candidate from this workflow run
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: pilot-index-candidate
+          path: ${{ runner.temp }}/candidate-artifact
+      - name: Verify candidate digest, install reader and query offline
+        shell: bash
+        env:
+          EXPECTED_SHA256: ${{ needs.produce.outputs.candidate_sha256 }}
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/candidate-artifact/pilot-index-candidate.tar.gz"
+          actual="$(sha256sum "$archive" | cut -d' ' -f1)"
+          test "$actual" = "$EXPECTED_SHA256"
+          python - "$archive" <<'PY'
+          import sys, tarfile
+          with tarfile.open(sys.argv[1], "r:gz") as bundle:
+              for member in bundle.getmembers():
+                  assert not member.name.startswith("/")
+                  assert ".." not in member.name.split("/")
+              bundle.extractall(sys.argv[1] + ".d", filter="data")
+          PY
+          uv venv --python 3.11 "$RUNNER_TEMP/reader-env"
+          uv pip install --python "$RUNNER_TEMP/reader-env/bin/python" --no-deps "$archive.d/pilot-candidate/mcp_dealii-0.1.0-py3-none-any.whl"
+          index="$archive.d/pilot-candidate/pilot-980.sqlite"
+          (cd "$RUNNER_TEMP" && "$RUNNER_TEMP/reader-env/bin/mcp-dealii" inspect --index "$index" > inspect.json)
+          (cd "$RUNNER_TEMP" && "$RUNNER_TEMP/reader-env/bin/mcp-dealii" search --index "$index" --query 'KellyErrorEstimator.estimate' --json > search.json)
+          python - <<'PY'
+          import json
+          inspection = json.load(open("inspect.json", encoding="utf-8"))
+          result = json.load(open("search.json", encoding="utf-8"))
+          assert inspection["snapshot"] == "pilot-980"
+          assert inspection["searchable_entities"] == 546
+          assert result["results"][0]["entity"]["signature"] == "dealii.KellyErrorEstimator.estimate(u, *, mapping=None, quadrature=None)"
+          PY
